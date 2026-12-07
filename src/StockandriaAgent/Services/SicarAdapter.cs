@@ -13,7 +13,7 @@ namespace StockandriaAgent.Services;
 ///
 /// Regla: SELECT, UPDATE, y un único INSERT permitido
 /// (<see cref="InsertProductAsync"/>) para sincronizar productos creados
-/// desde Stockandria. Nunca DELETE — los borrados se manejan vía soft-delete
+/// desde Stockandria. Nunca DELETE - los borrados se manejan vía soft-delete
 /// en Stockandria, no se propagan.
 /// </summary>
 public class SicarAdapter : ISicarAdapter
@@ -150,6 +150,7 @@ public class SicarAdapter : ISicarAdapter
                    c.dep_id AS departamento_id,
                    d.nombre AS departamento_nombre,
                    u.nombre AS unidad_nombre,
+                   a.claveProdServ AS clave_sat,
                    NULL AS iva_porcentaje,
                    (SELECT pa.pro_id
                     FROM proveedorarticulo pa
@@ -552,7 +553,7 @@ public class SicarAdapter : ISicarAdapter
     }
 
     // -------------------------------------------------------------------------
-    // Operaciones de escritura — SOLO UPDATE. Nunca INSERT ni DELETE.
+    // Operaciones de escritura - SOLO UPDATE. Nunca INSERT ni DELETE.
     // -------------------------------------------------------------------------
 
     public async Task<object> AdjustStockAsync(JsonElement payload, CancellationToken ct)
@@ -922,7 +923,7 @@ public class SicarAdapter : ISicarAdapter
         {
             foreach (var item in items.EnumerateArray())
             {
-                // Cada item se ubica por `clave` (SKU) o `artId` — igual que el
+                // Cada item se ubica por `clave` (SKU) o `artId` - igual que el
                 // resto de los comandos de escritura (ver ResolveArtIdAsync).
                 var artId = await ResolveArtIdAsync(item, conn, ct, tx);
 
@@ -1024,9 +1025,9 @@ public class SicarAdapter : ISicarAdapter
 
         // Whitelist: solo permitimos modificar campos comunes con Stockandria
         // (descripcion=name, clave=sku, claveAlterna=barcode, status=isActive,
-        // caracteristicas=códigos extra). Los precios/stock/min-max tienen sus
+        // caracteristicas=códigos extra, claveProdServ=clave SAT). Los precios/stock/min-max tienen sus
         // propios comandos (UPDATE_PRICE, ADJUST_STOCK, UPDATE_MIN_MAX) - no van por acá.
-        var allowed = new[] { "descripcion", "clave", "claveAlterna", "caracteristicas", "status" };
+        var allowed = new[] { "descripcion", "clave", "claveAlterna", "caracteristicas", "status", "claveProdServ" };
         var sets = new List<string>();
         var cmd = new MySqlCommand();
 
@@ -1085,14 +1086,14 @@ public class SicarAdapter : ISicarAdapter
     /// Payload requerido:
     ///   clave           (string, único)
     ///   descripcion     (string, nombre del producto)
-    ///   precio          (decimal, precio de venta — se asigna a precio1)
+    ///   precio          (decimal, precio de venta - se asigna a precio1)
     ///   precioCompra    (decimal, costo)
-    ///   categoria       (string, nombre — el agente resuelve cat_id)
-    ///   unidad          (string, nombre — el agente resuelve unidadCompra
+    ///   categoria       (string, nombre - el agente resuelve cat_id)
+    ///   unidad          (string, nombre - el agente resuelve unidadCompra
     ///                    y unidadVenta; ambas terminan siendo la misma)
     ///
     /// Payload opcional:
-    ///   claveAlterna, invMin, invMax
+    ///   claveAlterna, invMin, invMax, claveProdServ (clave SAT)
     ///
     /// El agente resuelve cat_id y uni_id buscando por nombre. Si no
     /// existe la categoría o unidad, falla con error claro: Stockandria
@@ -1129,6 +1130,12 @@ public class SicarAdapter : ISicarAdapter
             && car.ValueKind == JsonValueKind.String
                 ? car.GetString() ?? ""
                 : "";
+        // Clave SAT. Vacía entra como NULL, igual que en SICAR.
+        var claveProdServ = payload.TryGetProperty("claveProdServ", out var cps)
+            && cps.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(cps.GetString())
+                ? cps.GetString()!.Trim()
+                : null;
         var invMin = payload.TryGetProperty("invMin", out var mn)
             && mn.ValueKind == JsonValueKind.Number
                 ? mn.GetInt32()
@@ -1203,7 +1210,7 @@ public class SicarAdapter : ISicarAdapter
             uniId = Convert.ToInt32(uniResult);
         }
 
-        // Validar que la clave no exista (defensa profunda — Stockandria
+        // Validar que la clave no exista (defensa profunda - Stockandria
         // ya valida antes de encolar, pero un INSERT contra UNIQUE constraint
         // tira un error feo de MySQL).
         await using (var check = new MySqlCommand(
@@ -1228,7 +1235,7 @@ public class SicarAdapter : ISicarAdapter
                 precio1, precio2, precio3, precio4,
                 mayoreo1, mayoreo2, mayoreo3, mayoreo4,
                 existencia, caracteristicas, cuentaPredial,
-                status, unidadCompra, unidadVenta, cat_id
+                status, unidadCompra, unidadVenta, cat_id, claveProdServ
             ) VALUES (
                 @clave, @claveAlterna, @descripcion, FALSE, '',
                 @invMin, @invMax, 1.000, @precioCompra, @precioCompra,
@@ -1236,7 +1243,7 @@ public class SicarAdapter : ISicarAdapter
                 @precio, @precio2, @precio3, @precio4,
                 @mayoreo1, @mayoreo2, @mayoreo3, @mayoreo4,
                 0.0000, @caracteristicas, '',
-                1, @unidadCompra, @unidadVenta, @catId
+                1, @unidadCompra, @unidadVenta, @catId, @claveProdServ
             );
             SELECT LAST_INSERT_ID();";
 
@@ -1244,6 +1251,7 @@ public class SicarAdapter : ISicarAdapter
         cmd.Parameters.AddWithValue("@clave", clave);
         cmd.Parameters.AddWithValue("@claveAlterna", claveAlterna);
         cmd.Parameters.AddWithValue("@caracteristicas", caracteristicas);
+        cmd.Parameters.AddWithValue("@claveProdServ", (object?)claveProdServ ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@descripcion", descripcion);
         cmd.Parameters.AddWithValue("@invMin", invMin);
         cmd.Parameters.AddWithValue("@invMax", invMax);
@@ -1260,7 +1268,7 @@ public class SicarAdapter : ISicarAdapter
         cmd.Parameters.AddWithValue("@margen2", Margen(precio2));
         cmd.Parameters.AddWithValue("@margen3", Margen(precio3));
         cmd.Parameters.AddWithValue("@margen4", Margen(precio4));
-        // Unidad de compra y venta son la misma — la mayoría de los
+        // Unidad de compra y venta son la misma - la mayoría de los
         // productos del rubro se compran y venden en la misma unidad.
         cmd.Parameters.AddWithValue("@unidadCompra", uniId);
         cmd.Parameters.AddWithValue("@unidadVenta", uniId);
@@ -1400,7 +1408,9 @@ public class SicarAdapter : ISicarAdapter
     /// reporta y sigue con el resto. Se usa en el backfill de productos faltantes.
     ///
     /// Payload: { databaseName, items: [{ clave, descripcion, precio,
-    ///   precioCompra, categoria, unidad, claveAlterna }] }
+    ///   precioCompra, precio2?, precio3?, precio4?, mayoreo2?, mayoreo3?,
+    ///   mayoreo4?, categoria, unidad, claveAlterna, claveProdServ? }] }
+    /// `claveProdServ` es la clave SAT; sin ella queda NULL, igual que el alta suelta.
     /// Devuelve: { inserted, skipped, failed: [{ clave, reason }] }
     /// </summary>
     public async Task<object> BulkInsertProductsAsync(JsonElement payload, CancellationToken ct)
@@ -1448,15 +1458,15 @@ public class SicarAdapter : ISicarAdapter
                 precio1, precio2, precio3, precio4,
                 mayoreo1, mayoreo2, mayoreo3, mayoreo4,
                 existencia, caracteristicas, cuentaPredial,
-                status, unidadCompra, unidadVenta, cat_id
+                status, unidadCompra, unidadVenta, cat_id, claveProdServ
             ) VALUES (
                 @clave, @claveAlterna, @descripcion, FALSE, '',
                 0, 0, 1.000, @precioCompra, @precioCompra,
-                0.000000, 0.000000, 0.000000, 0.000000,
-                @precio, 0.000000, 0.000000, 0.000000,
-                0.000, 0.000, 0.000, 0.000,
+                @margen1, @margen2, @margen3, @margen4,
+                @precio, @precio2, @precio3, @precio4,
+                0.000, @mayoreo2, @mayoreo3, @mayoreo4,
                 0.0000, '', '',
-                1, @uni, @uni, @catId
+                1, @uni, @uni, @catId, @claveProdServ
             );";
 
         var inserted = 0;
@@ -1475,10 +1485,23 @@ public class SicarAdapter : ISicarAdapter
                 var categoria = GetOptionalString(item, "categoria") ?? "";
                 var unidad = GetOptionalString(item, "unidad") ?? "PZA";
                 var claveAlterna = GetOptionalString(item, "claveAlterna") ?? "";
-                var precio = item.TryGetProperty("precio", out var pv) && pv.ValueKind == JsonValueKind.Number
-                    ? pv.GetDecimal() : 0m;
-                var precioCompra = item.TryGetProperty("precioCompra", out var pcv) && pcv.ValueKind == JsonValueKind.Number
-                    ? pcv.GetDecimal() : 0m;
+                var claveProdServ = GetOptionalString(item, "claveProdServ")?.Trim();
+                // Precios 2-4 y desde cuántas piezas aplica cada uno: el back los
+                // mandaba y acá se ignoraban, así que en una sucursal nueva el
+                // producto nacía solo con el precio 1. Misma cuenta que el alta
+                // suelta (InsertProductAsync), margen incluido.
+                decimal Num(string nombre) =>
+                    item.TryGetProperty(nombre, out var v) && v.ValueKind == JsonValueKind.Number
+                        ? v.GetDecimal() : 0m;
+                var precio = Num("precio");
+                var precioCompra = Num("precioCompra");
+                var precio2 = Num("precio2");
+                var precio3 = Num("precio3");
+                var precio4 = Num("precio4");
+                decimal Margen(decimal precioVenta) =>
+                    precioCompra > 0m && precioVenta > 0m
+                        ? (precioVenta / precioCompra - 1m) * 100m
+                        : 0m;
 
                 var catId = await ResolveId(catCache, "categoria", "cat_id", categoria);
                 if (catId is null)
@@ -1499,8 +1522,21 @@ public class SicarAdapter : ISicarAdapter
                 cmd.Parameters.AddWithValue("@descripcion", descripcion);
                 cmd.Parameters.AddWithValue("@precioCompra", precioCompra);
                 cmd.Parameters.AddWithValue("@precio", precio);
+                cmd.Parameters.AddWithValue("@precio2", precio2);
+                cmd.Parameters.AddWithValue("@precio3", precio3);
+                cmd.Parameters.AddWithValue("@precio4", precio4);
+                cmd.Parameters.AddWithValue("@mayoreo2", Num("mayoreo2"));
+                cmd.Parameters.AddWithValue("@mayoreo3", Num("mayoreo3"));
+                cmd.Parameters.AddWithValue("@mayoreo4", Num("mayoreo4"));
+                cmd.Parameters.AddWithValue("@margen1", Margen(precio));
+                cmd.Parameters.AddWithValue("@margen2", Margen(precio2));
+                cmd.Parameters.AddWithValue("@margen3", Margen(precio3));
+                cmd.Parameters.AddWithValue("@margen4", Margen(precio4));
                 cmd.Parameters.AddWithValue("@uni", uniId.Value);
                 cmd.Parameters.AddWithValue("@catId", catId.Value);
+                cmd.Parameters.AddWithValue(
+                    "@claveProdServ",
+                    string.IsNullOrEmpty(claveProdServ) ? DBNull.Value : claveProdServ);
                 await cmd.ExecuteNonQueryAsync(ct);
 
                 inserted++;
@@ -1659,7 +1695,7 @@ public class SicarAdapter : ISicarAdapter
     }
 
     // -------------------------------------------------------------------------
-    // Operaciones de lectura — SOLO SELECT.
+    // Operaciones de lectura - SOLO SELECT.
     // -------------------------------------------------------------------------
 
     public async Task<object> GetProductsAsync(JsonElement payload, CancellationToken ct)
@@ -1684,6 +1720,7 @@ public class SicarAdapter : ISicarAdapter
                        a.localizacion, a.preCompraProm,
                        c.nombre AS categoria_nombre,
                        u.nombre AS unidad_nombre,
+                       a.claveProdServ AS clave_sat,
                        d.dep_id, d.nombre AS departamento_nombre,
                        NULL AS iva_porcentaje,
                        (SELECT pa.pro_id
