@@ -170,6 +170,9 @@ public class SicarAdapterStub : ISicarAdapter
     public Task<object> GetDepartmentsAsync(JsonElement payload, CancellationToken ct)
         => Task.FromResult<object>(new { departments = Array.Empty<object>() });
 
+    public Task<object> GetProductImagesAsync(JsonElement payload, CancellationToken ct)
+        => Task.FromResult<object>(new { images = Array.Empty<object>(), nextAfter = 0L, done = true, stub = true });
+
     public Task<object> GetPromotionsAsync(JsonElement payload, CancellationToken ct)
         => Task.FromResult<object>(new { promotions = Array.Empty<object>(), stub = true });
 

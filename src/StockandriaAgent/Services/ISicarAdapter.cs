@@ -122,6 +122,12 @@ public interface ISicarAdapter
     Task<object> GetDepartmentsAsync(JsonElement payload, CancellationToken ct);
 
     /// <summary>
+    /// Fotos de los articulos (tablas imagen y articuloimagen), por tandas de
+    /// pocos MB para no pasar el limite del envio del resultado. Solo lectura.
+    /// </summary>
+    Task<object> GetProductImagesAsync(JsonElement payload, CancellationToken ct);
+
+    /// <summary>
     /// Devuelve el mapeo proveedor -> departamento -> categoría inferido desde
     /// los artículos del proveedor (JOIN proveedorarticulo). Con `proId` en el
     /// payload filtra ese proveedor; sin él trae el mapeo completo. Usado por la

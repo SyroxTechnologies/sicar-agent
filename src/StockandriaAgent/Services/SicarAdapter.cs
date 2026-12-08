@@ -2130,6 +2130,105 @@ public class SicarAdapter : ISicarAdapter
         return new { categories = rows };
     }
 
+    /// <summary>
+    /// Fotos de los articulos para traerlas a Stockandria (meet 3). SICAR guarda
+    /// el archivo entero en <c>imagen.imagen</c> (longblob) y el vinculo con el
+    /// articulo en <c>articuloimagen</c> (<c>seleccionada</c> = la principal).
+    ///
+    /// Va por tandas ordenadas por <c>img_id</c>: <c>after</c> es el ultimo
+    /// img_id ya recibido y la tanda corta al pasar <c>maxBytes</c> (2 MB por
+    /// defecto): el resultado viaja entero por el hub y en base64 crece un
+    /// tercio. Una foto de mas de 3 MB se salta y se informa.
+    /// Los articulos viajan con su clave: el art_id es de esta base y no sirve
+    /// en Stockandria.
+    /// </summary>
+    public async Task<object> GetProductImagesAsync(JsonElement payload, CancellationToken ct)
+    {
+        var db = RequireDatabaseName(payload);
+        long after = payload.TryGetProperty("after", out var a) && a.ValueKind == JsonValueKind.Number ? a.GetInt64() : 0;
+        long maxBytes = payload.TryGetProperty("maxBytes", out var m) && m.ValueKind == JsonValueKind.Number ? m.GetInt64() : 2_000_000;
+        const long tope = 3_000_000;
+
+        await using var conn = await OpenAsync(db, ct);
+
+        var fotos = new List<(long imgId, byte[] data)>();
+        var saltadas = new List<long>();
+        long nextAfter = after;
+        long bytes = 0;
+        bool done = true;
+        const string sqlFotos = @"
+            SELECT i.img_id, i.imagen
+            FROM imagen i
+            WHERE i.img_id > @after
+              AND EXISTS (SELECT 1 FROM articuloimagen ai WHERE ai.img_id = i.img_id)
+            ORDER BY i.img_id
+            LIMIT 100";
+        await using (var cmd = new MySqlCommand(sqlFotos, conn))
+        {
+            cmd.Parameters.AddWithValue("@after", after);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            int leidas = 0;
+            while (await reader.ReadAsync(ct))
+            {
+                leidas++;
+                var imgId = reader.GetInt64(0);
+                var data = reader.IsDBNull(1) ? Array.Empty<byte>() : (byte[])reader.GetValue(1);
+                if (data.Length > tope || data.Length == 0)
+                {
+                    saltadas.Add(imgId);
+                    nextAfter = imgId;
+                    continue;
+                }
+                if (fotos.Count > 0 && bytes + data.Length > maxBytes)
+                {
+                    done = false;
+                    break;
+                }
+                fotos.Add((imgId, data));
+                bytes += data.Length;
+                nextAfter = imgId;
+            }
+            // 100 leidas sin cortar por tamaño: puede haber mas.
+            if (done && leidas == 100) done = false;
+        }
+
+        var articulos = new Dictionary<long, List<object>>();
+        if (fotos.Count > 0)
+        {
+            var ids = string.Join(",", fotos.Select(f => f.imgId));
+            var sqlArt = $@"
+                SELECT ai.img_id, ai.seleccionada, a.clave
+                FROM articuloimagen ai
+                JOIN articulo a ON a.art_id = ai.art_id
+                WHERE ai.img_id IN ({ids})";
+            await using var cmd = new MySqlCommand(sqlArt, conn);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var imgId = reader.GetInt64(0);
+                if (!articulos.TryGetValue(imgId, out var lista)) articulos[imgId] = lista = new List<object>();
+                lista.Add(new
+                {
+                    clave = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    seleccionada = !reader.IsDBNull(1) && Convert.ToInt32(reader.GetValue(1)) == 1,
+                });
+            }
+        }
+
+        return new
+        {
+            images = fotos.Select(f => new
+            {
+                imgId = f.imgId,
+                data = Convert.ToBase64String(f.data),
+                articulos = articulos.TryGetValue(f.imgId, out var l) ? l : new List<object>(),
+            }),
+            skipped = saltadas,
+            nextAfter,
+            done,
+        };
+    }
+
     public async Task<object> GetDepartmentsAsync(JsonElement payload, CancellationToken ct)
     {
         var db = RequireDatabaseName(payload);

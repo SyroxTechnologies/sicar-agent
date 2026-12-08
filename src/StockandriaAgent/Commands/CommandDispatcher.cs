@@ -57,6 +57,7 @@ public class CommandDispatcher
                 "GET_PRODUCT_MARGINS" => CommandResult.Ok(await _sicar.GetProductMarginsAsync(payload, ct)),
                 "GET_CATEGORIES" => CommandResult.Ok(await _sicar.GetCategoriesAsync(payload, ct)),
                 "GET_DEPARTMENTS" => CommandResult.Ok(await _sicar.GetDepartmentsAsync(payload, ct)),
+                "GET_PRODUCT_IMAGES" => CommandResult.Ok(await _sicar.GetProductImagesAsync(payload, ct)),
                 "GET_PROMOTIONS" => CommandResult.Ok(await _sicar.GetPromotionsAsync(payload, ct)),
                 "GET_SUPPLIER_CATEGORIES" => CommandResult.Ok(await _sicar.GetSupplierCategoriesAsync(payload, ct)),
                 "GET_SUPPLIER_PRODUCTS" => CommandResult.Ok(await _sicar.GetSupplierProductsAsync(payload, ct)),
@@ -92,7 +93,7 @@ public class CommandDispatcher
     {
         if (command.Payload is null || command.Payload.Value.ValueKind == JsonValueKind.Null)
         {
-            // Objeto JSON vacío — los TryGetProperty del adapter devuelven false
+            // Objeto JSON vacío - los TryGetProperty del adapter devuelven false
             // cuando la propiedad no existe. Si el comando requiere databaseName,
             // RequireDatabaseName lanza una excepción clara.
             using var doc = JsonDocument.Parse("{}");
